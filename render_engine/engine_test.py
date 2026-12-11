@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import sys
+import threading
+
 import numpy as np
 from pxr import Usd
 from pxr import UsdGeom
@@ -191,3 +195,49 @@ def test_render_purposes(delegate_id: str):
 
   assert visible() == [True, True, False]
   assert visible(purposes=['default', 'proxy']) == [True, False, True]
+
+
+def _gil_released_during(fn: Callable[[], object]) -> bool:
+  """Returns whether a background Python thread acquired the GIL during `fn`."""
+  condition = threading.Condition()
+  waiting = False
+  go = False
+  ran = threading.Event()
+
+  def worker() -> None:
+    nonlocal waiting
+    with condition:
+      waiting = True
+      condition.notify()
+      while not go:
+        condition.wait()
+    ran.set()
+
+  thread = threading.Thread(target=worker)
+  thread.start()
+  with condition:
+    while not waiting:
+      condition.wait()
+  old_interval = sys.getswitchinterval()
+  try:
+    sys.setswitchinterval(10.0)
+    with condition:
+      go = True
+      condition.notify()
+    fn()
+    return ran.is_set()
+  finally:
+    sys.setswitchinterval(old_interval)
+    with condition:
+      go = True
+      condition.notify()
+    thread.join()
+
+
+def test_configure_and_render_release_gil(delegate_id: str):
+  stage = _create_stage()
+  engine = usd_render.RenderEngine(stage)
+  assert _gil_released_during(
+      lambda: engine.configure(hydra_delegate_id=delegate_id, width=256)
+  )
+  assert _gil_released_during(engine.render)
