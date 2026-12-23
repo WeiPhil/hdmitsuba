@@ -326,6 +326,8 @@ def _convert_curves(
       curve_dict['bsdf'] = bsdf
     elif 'interior' in curve_dict or 'exterior' in curve_dict:
       curve_dict['bsdf'] = {'type': 'null'}
+    elif 'emitter' not in curve_dict:
+      curve_dict['bsdf'] = util.default_bsdf_dict()
   curve_obj = _create_empty_mitsuba_curve(curve_dict)
   params = mi.traverse(curve_obj)
   params['control_point_count'] = len(curve_points) // 4

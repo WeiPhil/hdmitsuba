@@ -408,9 +408,7 @@ class SceneModel final : public SceneManager {
       jit_init(1u << static_cast<uint32_t>(dr::backend_v<Float>));
     }
 
-    default_bsdf_ = mitsuba::PluginManager::instance()
-                        ->create_object<mitsuba::BSDF<Float, Spectrum>>(
-                            Properties("diffuse"));
+    default_bsdf_ = CreateTwoSidedDiffuse(Properties("diffuse"));
     Properties emitter_bsdf_props("diffuse");
     emitter_bsdf_props.set("reflectance", 0.0f);
     emitter_default_bsdf_ =
@@ -443,6 +441,14 @@ class SceneModel final : public SceneManager {
         }
       }
     }
+  }
+
+  static ref<BSDF> CreateTwoSidedDiffuse(const Properties& diffuse_props) {
+    auto diffuse =
+        PluginManager::instance()->create_object<BSDF>(diffuse_props);
+    Properties twosided_props("twosided");
+    twosided_props.set("nested_bsdf", diffuse.get());
+    return PluginManager::instance()->create_object<BSDF>(twosided_props);
   }
 
   static const VtValue& PrimvarValue(const VtValue& v) { return v; }
@@ -481,8 +487,7 @@ class SceneModel final : public SceneManager {
       Properties props("diffuse");
       props.set("reflectance",
                 mitsuba::Color<float, 3>(color[0], color[1], color[2]));
-      auto bsdf = mitsuba::PluginManager::instance()
-                      ->create_object<mitsuba::BSDF<Float, Spectrum>>(props);
+      auto bsdf = CreateTwoSidedDiffuse(props);
       {
         absl::MutexLock lock(color_bsdfs_mutex_);
         auto [inserted_it, inserted] =

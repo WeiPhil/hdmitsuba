@@ -161,6 +161,14 @@ def test_mitsuba_to_usd_conversion(mitsuba_bsdf):
             'clearcoat': 0.5,
             'clearcoat_gloss': 0.8,
         },
+        {
+            'type': 'twosided',
+            'nested_bsdf': {
+                'type': 'principled',
+                'base_color': {'type': 'bitmap', 'filename': _ALBEDO_PNG},
+                'roughness': 0.2,
+            },
+        },
     ],
 )
 def test_add_mitsuba_shader_as_usd_preview_surface(bsdf_dict):
@@ -176,9 +184,21 @@ def test_add_mitsuba_shader_as_usd_preview_surface(bsdf_dict):
   result_dict, _ = material.usd_preview_surface_to_mitsuba(shader)
 
   if 'bumpmap' in bsdf_dict:  # Bumpmap is not supported in preview surface.
-    ref_dict = bsdf_dict['nested_bsdf']
-  else:
+    ref_dict = {'type': 'twosided', 'nested_bsdf': bsdf_dict['nested_bsdf']}
+  elif bsdf_dict.get('type') == 'normalmap':
+    ref_dict = bsdf_dict | {
+        'nested_bsdf': {
+            'type': 'twosided',
+            'nested_bsdf': bsdf_dict['nested_bsdf'],
+        }
+    }
+  elif (
+      bsdf_dict.get('type') == 'twosided'
+      or bsdf_dict.get('spec_trans', 0.0) > 0.0
+  ):
     ref_dict = bsdf_dict
+  else:
+    ref_dict = {'type': 'twosided', 'nested_bsdf': bsdf_dict}
 
   _assert_pytree_equals(result_dict, ref_dict)
 
@@ -200,13 +220,15 @@ def test_usd_preview_surface_to_mitsuba_specular_eta_resolution():
   assert bsdf_dict['eta'] == 1.5
   assert bsdf_dict['spec_trans'] == 0.5
 
-  # Test 2: spec_trans = 0.0 (opacity = 1.0), keep specular
+  # Test 2: spec_trans = 0.0 (opacity = 1.0), keep specular and wrap twosided
   shader.GetInput('opacity').Set(1.0)
   bsdf_dict, _ = material.usd_preview_surface_to_mitsuba(shader)
-  assert 'eta' not in bsdf_dict
-  assert 'specular' in bsdf_dict
-  assert bsdf_dict['specular'] == 0.5
-  assert bsdf_dict['spec_trans'] == 0.0
+  assert bsdf_dict['type'] == 'twosided'
+  nested = bsdf_dict['nested_bsdf']
+  assert 'eta' not in nested
+  assert 'specular' in nested
+  assert nested['specular'] == 0.5
+  assert nested['spec_trans'] == 0.0
 
 
 def test_displacement_texture_translation():
@@ -349,7 +371,8 @@ def test_invalid_normal_and_bump_fallbacks():
       missing.ConnectableAPI(), 'rgb'
   )
   preview_dict, _ = material.usd_preview_surface_to_mitsuba(preview)
-  assert preview_dict['type'] == 'principled'
+  assert preview_dict['type'] == 'twosided'
+  assert preview_dict['nested_bsdf']['type'] == 'principled'
 
   mi_dict = material.usd_mitsuba_material_to_dict(
       UsdShade.Shader.Get(stage, '/root/_materials/mitsuba_channels/BumpMap')

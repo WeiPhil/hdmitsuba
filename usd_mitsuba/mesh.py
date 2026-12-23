@@ -304,6 +304,8 @@ def convert_mesh(
         props['bsdf'] = mat.bsdf
       elif 'interior' in props or 'exterior' in props:
         props['bsdf'] = mi.load_dict({'type': 'null'})
+      elif 'emitter' not in props:
+        props['bsdf'] = mi.load_dict(util.default_bsdf_dict())
 
     mesh_id = (
         custom_id

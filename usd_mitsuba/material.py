@@ -654,18 +654,22 @@ def usd_preview_surface_to_mitsuba(
     bsdf_dict['spec_trans'] = (
         opacity_math('1 - in[0]')
         if isinstance(opacity, dict)
-        else 1.0 - opacity
+        else max(0.0, 1.0 - opacity)
     )
 
   # Mitsuba's principled BSDF throws an error if both eta and specular are
   # provided. For transmissive materials (spec_trans > 0), we must keep eta
   # for proper refraction. Otherwise, we keep specular.
   spec_trans = bsdf_dict.get('spec_trans', 0.0)
+  has_spec_trans = isinstance(spec_trans, dict) or spec_trans > 0.0
   if 'specular' in bsdf_dict and 'eta' in bsdf_dict:
-    if isinstance(spec_trans, dict) or spec_trans > 0.0:
+    if has_spec_trans:
       del bsdf_dict['specular']
     else:
       del bsdf_dict['eta']
+
+  if not has_spec_trans:
+    bsdf_dict = {'type': 'twosided', 'nested_bsdf': bsdf_dict}
 
   if parent_bsdf_dict:
     bsdf_dict = parent_bsdf_dict | {'nested_bsdf': bsdf_dict}
@@ -870,10 +874,13 @@ def convert_mesh_material(
   ):
     if colors := display_color_attr.Get(time):
       bsdf = mi.load_dict({
-          'type': 'diffuse',
-          'reflectance': {
-              'type': 'rgb',
-              'value': tuple(colors[0]),
+          'type': 'twosided',
+          'nested_bsdf': {
+              'type': 'diffuse',
+              'reflectance': {
+                  'type': 'rgb',
+                  'value': tuple(colors[0]),
+              },
           },
       })
 

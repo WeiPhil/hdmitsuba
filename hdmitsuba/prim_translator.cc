@@ -635,13 +635,14 @@ PrimTranslator<Float, Spectrum>::ParsePreviewSurface(
     if (opacity_texture) {
       props.set("spec_trans", math_texture("1 - in[0]", opacity_texture));
     } else {
-      props.set("spec_trans", 1.0f - opacity);
+      props.set("spec_trans", std::max(0.0f, 1.0f - opacity));
     }
   }
 
+  const bool has_spec_trans = (!presence && opacity_texture != nullptr) ||
+                              props.get<float>("spec_trans", 0.0f) > 0.0f;
   if (props.has_property("eta") && props.has_property("specular")) {
-    if ((!presence && opacity_texture) ||
-        props.get<float>("spec_trans", 0.0f) > 0.0f) {
+    if (has_spec_trans) {
       props.remove_property("specular");
     } else {
       props.remove_property("eta");
@@ -674,6 +675,17 @@ PrimTranslator<Float, Spectrum>::ParsePreviewSurface(
   res.bsdf = mitsuba::PluginManager::instance()->create_object(
       props, mitsuba::BSDF<Float, Spectrum>::Variant,
       mitsuba::BSDF<Float, Spectrum>::Type);
+
+  // Shade non-transmissive UsdPreviewSurface materials on both sides (matching
+  // MaterialX and OpenUSD double-sided expectations); transmissive surfaces
+  // keep their front/back IOR orientation and TIR behavior.
+  if (!has_spec_trans) {
+    mitsuba::Properties twosided_props("twosided");
+    twosided_props.set("nested_bsdf", res.bsdf);
+    res.bsdf = mitsuba::PluginManager::instance()->create_object(
+        twosided_props, mitsuba::BSDF<Float, Spectrum>::Variant,
+        mitsuba::BSDF<Float, Spectrum>::Type);
+  }
 
   mitsuba::ref<mitsuba::Object> texture =
       ResolveConnectedTexture<Float, Spectrum>(network2, preview_surface_node,

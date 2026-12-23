@@ -49,9 +49,9 @@ def _mesh_points_and_extent(stage: Usd.Stage) -> None:
   )
 
 
-def _mesh_flip_normals(stage: Usd.Stage) -> None:
+def _mesh_rotate_normals(stage: Usd.Stage) -> None:
   mesh = UsdGeom.Mesh.Get(stage, '/root/Cube/Cube')
-  normals = np.array(mesh.GetNormalsAttr().Get()) * -1.0
+  normals = np.roll(np.array(mesh.GetNormalsAttr().Get()), 1, axis=1)
   mesh.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(normals))
 
 
@@ -90,7 +90,7 @@ _MESH_GEOMETRY_CASES = [
         None,
         True,
     ),
-    ('flip_normals', 'shapes/cube.usda', _mesh_flip_normals, None, True),
+    ('rotate_normals', 'shapes/cube.usda', _mesh_rotate_normals, None, True),
     (
         'degenerate_extent_cube',
         'shapes/cube.usda',

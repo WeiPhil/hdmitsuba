@@ -267,6 +267,24 @@ def _parse_mi_node_to_usd_preview(
   """
   inverse_renaming = MI_TO_USD_PRINCIPLED_RENAMING
   plugin_name = mi_node.props.plugin_name()
+  if plugin_name == 'twosided':
+    nested_bsdfs = [
+        mi_state.nodes[mi_node.props[key].index()]
+        for key in mi_node.props.keys()
+        if mi_node.props.type(key) == mi.Properties.Type.ResolvedReference
+        and mi_state.nodes[mi_node.props[key].index()].type
+        == mi.ObjectType.BSDF
+    ]
+    if len(nested_bsdfs) != 1:
+      raise ValueError(
+          f"'twosided' at {base_path} must wrap a single BSDF for"
+          ' UsdPreviewSurface'
+      )
+    _parse_mi_node_to_usd_preview(
+        nested_bsdfs[0], mi_state, usd_shader, base_path
+    )
+    return
+
   if plugin_name in ('normalmap', 'bumpmap'):
     normal_tex_node = None
     nested_bsdf_node = None

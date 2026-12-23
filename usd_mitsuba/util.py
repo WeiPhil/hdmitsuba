@@ -517,4 +517,11 @@ def apply_implicit_surface_overrides(
         part['bsdf'] = bsdf
       elif 'interior' in part or 'exterior' in part:
         part['bsdf'] = {'type': 'null'}
+      elif 'emitter' not in part:
+        part['bsdf'] = default_bsdf_dict()
   return custom_id
+
+
+def default_bsdf_dict() -> dict[str, Any]:
+  """Returns the two-sided diffuse fallback BSDF dict for unbound shapes."""
+  return {'type': 'twosided', 'nested_bsdf': {'type': 'diffuse'}}
