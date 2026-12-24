@@ -35,6 +35,7 @@ struct AovRequest {
   std::vector<HdMitsubaRenderBuffer*> buffers;
   int channel_count = 0;
   absl::Span<const std::string_view> channel_names;
+  bool native_only = false;
 };
 
 inline std::optional<size_t> FindContiguousAovOffset(

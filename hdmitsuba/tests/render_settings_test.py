@@ -1411,3 +1411,92 @@ def test_non_sampling_integrator_aovs():
     assert not np.allclose(
         den_guided["color"][..., :3], den_unguided["color"][..., :3]
     )
+
+
+@pytest.mark.parametrize(
+    "variant", ["llvm_ad_rgb_polarized", "llvm_ad_spectral_polarized"]
+)
+def test_stokes_integrator_aovs(variant: str):
+  if variant not in mi.variants():
+    pytest.skip(f"Variant {variant} is not available")
+  mi.set_variant(variant)
+
+  # Smooth dielectric sphere under uniform dome lighting produces strong
+  # Fresnel linear polarization (non-zero S1 and S2).
+  stage = Usd.Stage.CreateInMemory()
+  camera = UsdGeom.Camera.Define(stage, "/World/Camera")
+  camera.AddTranslateOp().Set((0.0, 0.0, 4.0))
+  stage.DefinePrim("/World/Light", "DomeLight")
+
+  sphere = UsdGeom.Sphere.Define(stage, "/World/Sphere")
+  sphere.CreateRadiusAttr(1.0)
+  sphere.GetPrim().CreateAttribute(
+      "mitsuba:shape:bsdf:type", Sdf.ValueTypeNames.String
+  ).Set("dielectric")
+
+  def _set_stokes(settings_prim: Usd.Prim) -> None:
+    settings_prim.CreateAttribute(
+        "mitsuba:variant", Sdf.ValueTypeNames.String
+    ).Set(variant)
+    settings_prim.CreateAttribute(
+        "mitsuba:integrator:type", Sdf.ValueTypeNames.String
+    ).Set("stokes")
+    settings_prim.CreateAttribute(
+        "mitsuba:integrator:nested:type", Sdf.ValueTypeNames.String
+    ).Set("path")
+    settings_prim.CreateAttribute(
+        "mitsuba:sampler:sample_count", Sdf.ValueTypeNames.Int
+    ).Set(32)
+
+  # Color + all four Stokes AOVs (S0-S3) match offline translation.
+  settings = test_helpers.create_aov_render_settings(
+      stage, ("color", "S0", "S1", "S2", "S3"), resolution=(48, 48)
+  )
+  _set_stokes(settings.GetPrim())
+  hd_out = test_helpers.render_aovs(stage, "hydra", "/World/Camera")
+  off_out = test_helpers.render_aovs(stage, "offline", "/World/Camera")
+  for name in ("S0", "S1", "S2", "S3"):
+    test_helpers.robust_assert_close(
+        hd_out[name][..., :3], off_out[name][..., :3], atol=0.05
+    )
+  test_helpers.robust_assert_close(
+      hd_out["color"][..., :3], hd_out["S0"][..., :3], atol=1e-4
+  )
+  assert np.max(np.abs(hd_out["S1"])) > 0.05
+  assert np.max(np.abs(hd_out["S2"])) > 0.05
+
+  # Native Stokes AOV combined with an `aov`-wrapper AOV (`depth`), with no
+  # `color` buffer bound. Mitsuba's `aov` wrapper prefixes nested integrator
+  # AOVs with the child key (`integrator.S1`) in the offline bitmap.
+  settings = test_helpers.create_aov_render_settings(
+      stage, ("S1", "depth"), resolution=(48, 48)
+  )
+  _set_stokes(settings.GetPrim())
+  hd_mixed = test_helpers.render_aovs(stage, "hydra", "/World/Camera")
+  off_mixed = test_helpers.render_aovs(stage, "offline", "/World/Camera")
+  test_helpers.robust_assert_close(
+      hd_mixed["S1"][..., :3], off_mixed["integrator.S1"][..., :3], atol=0.05
+  )
+  test_helpers.robust_assert_close(
+      hd_mixed["depth"], off_mixed["depth"], atol=1e-3
+  )
+  assert np.max(np.abs(hd_mixed["S1"])) > 0.05
+  assert np.any(hd_mixed["depth"] > 0.0)
+
+  # Requesting `S1` with a non-Stokes integrator zero-fills `S1` cleanly.
+  settings = test_helpers.create_aov_render_settings(
+      stage, ("color", "S1"), resolution=(32, 32)
+  )
+  settings.GetPrim().RemoveProperty("mitsuba:integrator:nested:type")
+  settings.GetPrim().CreateAttribute(
+      "mitsuba:variant", Sdf.ValueTypeNames.String
+  ).Set(variant)
+  settings.GetPrim().CreateAttribute(
+      "mitsuba:integrator:type", Sdf.ValueTypeNames.String
+  ).Set("path")
+  settings.GetPrim().CreateAttribute(
+      "mitsuba:sampler:sample_count", Sdf.ValueTypeNames.Int
+  ).Set(8)
+  path_out = test_helpers.render_aovs(stage, "hydra", "/World/Camera")
+  assert np.max(path_out["color"][..., :3]) > 0.05
+  np.testing.assert_array_equal(path_out["S1"], 0.0)

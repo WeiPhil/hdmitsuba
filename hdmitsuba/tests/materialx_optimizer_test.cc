@@ -890,7 +890,7 @@ TEST(MaterialXOptimizerTest, SampleInputUvPreservesFootprint) {
 
 template <typename Float, typename Spectrum>
 void RunSpectralResultTest() {
-  if constexpr (is_spectral_v<Spectrum>) {
+  if constexpr (is_spectral_v<Spectrum> && !is_polarized_v<Spectrum>) {
     using SI = SurfaceInteraction<Float, Spectrum>;
     using Mask = dr::mask_t<Float>;
 

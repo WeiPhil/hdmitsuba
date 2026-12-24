@@ -191,7 +191,8 @@ void ApplyDefaultInteractiveMaxDepth(PluginSpecNode* spec) {
   if (IsDepthIntegrator(spec->plugin_type) && !spec->HasProperty("max_depth")) {
     spec->params["max_depth"] = VtValue(kDefaultInteractiveMaxDepth);
   }
-  if (spec->plugin_type == "aov" || spec->plugin_type == "moment") {
+  if (spec->plugin_type == "aov" || spec->plugin_type == "moment" ||
+      spec->plugin_type == "stokes") {
     for (auto& [_, child] : spec->children) {
       ApplyDefaultInteractiveMaxDepth(&child);
     }
@@ -518,16 +519,15 @@ class SceneModel final : public SceneManager {
     }
     return {
         .fallback_bsdf = std::move(fallback_bsdf),
-        .value =
-            {
-                .bsdf = bsdf,
-                .emitter = emitter,
-                .sensor = sensor,
-                .interior = interior,
-                .exterior = exterior,
-                .visibility = visibility,
-                .shape_spec = &shape_spec,
-            },
+        .value = {
+            .bsdf = bsdf,
+            .emitter = emitter,
+            .sensor = sensor,
+            .interior = interior,
+            .exterior = exterior,
+            .visibility = visibility,
+            .shape_spec = &shape_spec,
+        },
     };
   }
 
@@ -703,27 +703,42 @@ class SceneModel final : public SceneManager {
         pass_state.unsupported_buffers.push_back(buf);
         continue;
       }
-      if (spec->mitsuba_aov.empty()) {
+      if (spec->mitsuba_aov.empty() && spec->channel_names.empty()) {
         pass_state.color_buffers.push_back(buf);
-      } else if (auto [it, inserted] = aov_indices.emplace(
-                     spec->mitsuba_aov, pass_state.aov_requests.size());
-                 inserted) {
-        pass_state.aov_requests.push_back(
-            {spec->mitsuba_aov,
-             {buf},
-             static_cast<int>(HdGetComponentCount(spec->format)),
-             spec->channel_names});
-        aov_strings.push_back(spec->mitsuba_aov);
       } else {
-        pass_state.aov_requests[it->second].buffers.push_back(buf);
+        const bool native_only = spec->mitsuba_aov.empty();
+        const std::string_view key =
+            native_only ? std::string_view(binding.aovName.GetString())
+                        : std::string_view(spec->mitsuba_aov);
+        if (auto [it, inserted] =
+                aov_indices.emplace(key, pass_state.aov_requests.size());
+            inserted) {
+          pass_state.aov_requests.push_back(
+              {std::string(key),
+               {buf},
+               static_cast<int>(HdGetComponentCount(spec->format)),
+               spec->channel_names,
+               native_only});
+          if (native_only) {
+            pass_state.has_native_aovs = true;
+          } else {
+            aov_strings.push_back(spec->mitsuba_aov);
+          }
+        } else {
+          pass_state.aov_requests[it->second].buffers.push_back(buf);
+        }
       }
     }
     pass_state.aov_integrator_keys = absl::StrJoin(aov_strings, ",");
     absl::MutexLock state_lock(state_mutex_);
     RenderPassState& existing = pass_aov_states_[render_pass];
+    const bool prev_needs_primary =
+        !existing.color_buffers.empty() || existing.has_native_aovs;
+    const bool next_needs_primary =
+        !pass_state.color_buffers.empty() || pass_state.has_native_aovs;
     const bool reuse_aov_integrator =
         existing.aov_integrator_keys == pass_state.aov_integrator_keys &&
-        existing.color_buffers.empty() == pass_state.color_buffers.empty();
+        prev_needs_primary == next_needs_primary;
     if (reuse_aov_integrator) {
       pass_state.aov_integrator = std::move(existing.aov_integrator);
       pass_state.warned_unsupported_aovs = existing.warned_unsupported_aovs;
@@ -1006,7 +1021,9 @@ class SceneModel final : public SceneManager {
       denoiser_.Reset();
     }
 
-    if (has_color && !integrator_) {
+    const bool needs_primary_integrator =
+        has_color || pass_state.has_native_aovs;
+    if (needs_primary_integrator && !integrator_) {
       TF_DEBUG(HDMITSUBA_LIFECYCLE)
           .Msg("Creating integrator, type: %s\n",
                integrator_spec_.plugin_type.c_str());
@@ -1026,8 +1043,8 @@ class SceneModel final : public SceneManager {
     }
 
     const bool use_aov_integrator =
-        !pass_state.aov_requests.empty() &&
-        (!has_color ||
+        !pass_state.aov_integrator_keys.empty() &&
+        (!needs_primary_integrator ||
          dynamic_cast<mitsuba::SamplingIntegrator<Float, Spectrum>*>(
              integrator_.get()) != nullptr);
     Integrator* render_integrator = integrator_.get();
@@ -1035,7 +1052,7 @@ class SceneModel final : public SceneManager {
       if (!pass_state.aov_integrator) {
         Properties aov_props("aov");
         aov_props.set("aovs", pass_state.aov_integrator_keys);
-        if (has_color) {
+        if (needs_primary_integrator) {
           aov_props.set("integrator", integrator_.get());
         }
         pass_state.aov_integrator =
@@ -1148,8 +1165,8 @@ class SceneModel final : public SceneManager {
     // 5. Copy the data to the output render buffers.
     size_t base_channels = sensor->film()->base_channels().size();
     std::vector<std::string> integrator_aov_names =
-        has_color ? integrator_->aov_names(sensor->film())
-                  : std::vector<std::string>{};
+        needs_primary_integrator ? integrator_->aov_names(sensor->film())
+                                 : std::vector<std::string>{};
     size_t aov_start_channel = base_channels + integrator_aov_names.size();
     TensorXf denoised_rgb_tensor;
     if (!is_single_pixel_sensor && denoise_ && has_color &&
@@ -1188,7 +1205,7 @@ class SceneModel final : public SceneManager {
     std::vector<std::string_view> unsupported_aovs;
     for (const auto& req : pass_state.aov_requests) {
       std::optional<size_t> offset;
-      if (use_aov_integrator) {
+      if (use_aov_integrator && !req.native_only) {
         if (!TF_VERIFY(current_offset + req.channel_count <= total_channels,
                        "AOV %s - out of bounds (offset %zu + %zu > %zu)",
                        req.mitsuba_name.c_str(), current_offset,
@@ -1218,11 +1235,9 @@ class SceneModel final : public SceneManager {
       }
     }
     if (!unsupported_aovs.empty()) {
-      TF_WARN(
-          "Integrator '%s' does not support Mitsuba's AOV wrapper; zeroing "
-          "unsupported AOV(s): %s.",
-          integrator_spec_.plugin_type.c_str(),
-          absl::StrJoin(unsupported_aovs, ", ").c_str());
+      TF_WARN("Integrator '%s' does not provide AOV(s): %s; zeroing.",
+              integrator_spec_.plugin_type.c_str(),
+              absl::StrJoin(unsupported_aovs, ", ").c_str());
       pass_state.warned_unsupported_aovs = true;
     }
     PerformBatchedCopy<Float>(display_result, destinations_,
@@ -2227,7 +2242,8 @@ class SceneModel final : public SceneManager {
   }
 
   static std::string ResolveLeafIntegratorType(const PluginSpecNode& spec) {
-    if (spec.plugin_type == "aov" || spec.plugin_type == "moment") {
+    if (spec.plugin_type == "aov" || spec.plugin_type == "moment" ||
+        spec.plugin_type == "stokes") {
       for (const auto& [_, child] : spec.children) {
         if (!child.plugin_type.empty() && child.plugin_type != "rgb" &&
             child.plugin_type != "spectrum" && child.plugin_type != "vector") {
@@ -2443,6 +2459,7 @@ class SceneModel final : public SceneManager {
     std::vector<AovRequest> aov_requests;
     std::vector<HdMitsubaRenderBuffer*> color_buffers;
     std::vector<HdMitsubaRenderBuffer*> unsupported_buffers;
+    bool has_native_aovs = false;
     bool warned_unsupported_aovs = false;
     int current_progressive_sample = 0;
     TensorXf accum_buffer;

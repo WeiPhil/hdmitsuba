@@ -21,23 +21,27 @@ from pxr import Tf
 from pxr import Usd
 from pxr import UsdRender
 
-_SUPPORTED_AOVS = frozenset([
-    'color',
-    'albedo',
-    'diffuse_albedo',
-    'specular_reflectance',
-    'specular_transmittance',
-    'roughness',
-    'depth',
-    'position',
-    'uv',
-    'geo_normal',
-    'sh_normal',
-    'dp_du',
-    'dp_dv',
-    'prim_index',
-    'shape_index',
-])
+_NATIVE_INTEGRATOR_AOVS = frozenset(['S0', 'S1', 'S2', 'S3'])
+_SUPPORTED_AOVS = (
+    frozenset([
+        'color',
+        'albedo',
+        'diffuse_albedo',
+        'specular_reflectance',
+        'specular_transmittance',
+        'roughness',
+        'depth',
+        'position',
+        'uv',
+        'geo_normal',
+        'sh_normal',
+        'dp_du',
+        'dp_dv',
+        'prim_index',
+        'shape_index',
+    ])
+    | _NATIVE_INTEGRATOR_AOVS
+)
 _AOV_ALIASES = {
     'normal': 'sh_normal',
     'raw': 'color',
@@ -66,7 +70,7 @@ def _parse_aov_var(
     )
     return None
 
-  if source_name == 'color':
+  if source_name == 'color' or source_name in _NATIVE_INTEGRATOR_AOVS:
     return True, ''
 
   return False, f'{var_name}:{source_name}'

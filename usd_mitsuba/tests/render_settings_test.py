@@ -100,3 +100,30 @@ def test_parse_aovs_aliases_fallback_and_forwarding():
       "instanceId:shape_index",
       "depth:depth",
   ]
+
+
+def test_parse_aovs_stokes():
+  stage = Usd.Stage.CreateInMemory()
+  settings = UsdRender.Settings.Define(stage, "/Render/Settings")
+  product = UsdRender.Product.Define(stage, "/Render/Product")
+  settings.CreateProductsRel().SetTargets([product.GetPath()])
+
+  stokes_paths = []
+  for name in ("S0", "S1", "S2", "S3"):
+    var = UsdRender.Var.Define(stage, f"/Render/Vars/{name}")
+    var.CreateSourceNameAttr(name)
+    stokes_paths.append(var.GetPath())
+
+  product.CreateOrderedVarsRel().SetTargets(stokes_paths)
+  render_color, aovs = render_settings.parse_aovs(stage, settings)
+  assert render_color
+  assert aovs == []
+
+  depth_var = UsdRender.Var.Define(stage, "/Render/Vars/depth")
+  depth_var.CreateSourceNameAttr("depth")
+  product.CreateOrderedVarsRel().SetTargets(
+      [stokes_paths[1], depth_var.GetPath()]
+  )
+  render_color, aovs = render_settings.parse_aovs(stage, settings)
+  assert render_color
+  assert aovs == ["depth:depth"]

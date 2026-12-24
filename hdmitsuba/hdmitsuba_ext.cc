@@ -88,6 +88,7 @@ namespace {
 using mitsuba::ClassName;
 using mitsuba::Color;
 using mitsuba::Error;
+using mitsuba::MuellerMatrix;
 using mitsuba::Spectrum;
 namespace dr = drjit;
 

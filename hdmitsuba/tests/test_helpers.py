@@ -195,6 +195,10 @@ def assert_hydra_equal_to_offline(
 
 # USD render var data types of the AOVs rendered by `render_aovs`.
 _AOV_DATA_TYPES = {
+    'S0': 'color3f',
+    'S1': 'color3f',
+    'S2': 'color3f',
+    'S3': 'color3f',
     'albedo': 'color3f',
     'color': 'color3f',
     'depth': 'float',

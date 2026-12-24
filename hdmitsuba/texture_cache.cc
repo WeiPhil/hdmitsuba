@@ -694,6 +694,7 @@ MI_VARIANT CachedTexture TextureCache<Float, Spectrum>::LoadTexture(
 }
 
 using mitsuba::Color;
+using mitsuba::MuellerMatrix;
 using mitsuba::Spectrum;
 
 MI_INSTANTIATE_CLASS(TextureCache)

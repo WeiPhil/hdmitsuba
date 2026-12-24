@@ -520,6 +520,9 @@ Denoiser<Float, Spectrum>::Denoise(
   std::optional<size_t> normal_offset;
   size_t current_offset = base_channels + integrator_aov_names.size();
   for (const AovRequest& aov_request : aov_requests) {
+    if (aov_request.native_only) {
+      continue;
+    }
     if (current_offset + aov_request.channel_count > total_channels) {
       break;
     }

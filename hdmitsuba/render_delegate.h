@@ -56,7 +56,9 @@ inline constexpr int kDefaultInteractiveMaxDepth = 8;
 inline constexpr int kDefaultInteractiveDownsample = 2;
 
 struct MitsubaAovSpec {
-  std::string mitsuba_aov;  // Empty for primary color/raw buffer
+  // Empty for primary color/raw buffers and integrator-emitted AOVs (e.g.
+  // Stokes S0-S3).
+  std::string mitsuba_aov;
   HdFormat format;
   VtValue clear_value;
   std::vector<std::string_view> channel_names;
