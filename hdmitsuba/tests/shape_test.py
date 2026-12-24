@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import mitsuba as mi
 import numpy as np
 from pxr import Gf
 from pxr import Sdf
@@ -738,3 +739,23 @@ def test_points_removed_material_restores_display_color():
   )
   assert img[16, 12, 0] > 3.0 * img[16, 12, 1]
   assert img[16, 20, 2] > 3.0 * img[16, 20, 1]
+
+
+@pytest.mark.parametrize(
+    'scene_name',
+    ['curve', 'curve_catmull_rom', 'curve_catmull_rom_pinned'],
+)
+def test_curves_scalar_variant(scene_name: str):
+  if 'scalar_rgb' not in mi.variants():
+    pytest.skip('scalar_rgb variant not available')
+  mi.set_variant('scalar_rgb')
+  stage = test_helpers.open_test_stage(f'shapes/{scene_name}.usda')
+  test_helpers.create_render_settings(stage, resolution=(64, 64), spp=32)
+  image_hd, image_usd = test_helpers.assert_hydra_equal_to_offline(
+      stage,
+      output_prefix=f'test_curves_scalar_{scene_name}',
+      spp=32,
+      atol=0.05,
+  )
+  assert np.max(image_hd[..., :3]) > 0.05
+  assert np.max(image_usd[..., :3]) > 0.05
