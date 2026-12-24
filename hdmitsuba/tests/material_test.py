@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
+import mitsuba as mi
 import numpy as np
 from pxr import Gf
 from pxr import Plug
 from pxr import Sdf
 from pxr import Usd
 from pxr import UsdShade
+from pxr import Vt
 import pytest
 
 from hdmitsuba.tests import test_helpers
@@ -273,3 +275,106 @@ def test_render_hio_texture(texture_name: str) -> None:
   np.testing.assert_allclose(
       img_hd[85, 152, :3], np.array([60.0, 80.0, 220.0]) / 255.0, atol=2e-2
   )
+
+
+@pytest.mark.parametrize('variant', ['llvm_ad_rgb', 'llvm_ad_spectral'])
+def test_mitsuba_shader_vector_float_array_and_spectrum(
+    tmp_path, variant: str
+) -> None:
+  """Tests Hydra/offline parity for Float3, FloatArray, and mitsuba_spectrum."""
+  if variant not in mi.variants():
+    pytest.skip(f'Variant {variant} not available.')
+
+  spd_path = tmp_path / 'red.spd'
+  spd_path.write_text('400 0.05\n550 0.1\n700 0.95\n')
+
+  stage = test_helpers.open_test_stage('materials/display_color.usda')
+  mat = UsdShade.Material.Define(stage, '/root/_materials/SpecNormalMat')
+
+  normalmap = UsdShade.Shader.Define(
+      stage, '/root/_materials/SpecNormalMat/NormalMap'
+  )
+  normalmap.CreateIdAttr('mitsuba_normalmap')
+  raw = UsdShade.Shader.Define(
+      stage, '/root/_materials/SpecNormalMat/RawNormal'
+  )
+  raw.CreateIdAttr('mitsuba_rawconstant')
+  raw.CreateInput('value', Sdf.ValueTypeNames.Float3).Set(
+      Gf.Vec3f(0.8, 0.5, 0.9)
+  )
+  normalmap.CreateInput('normalmap', Sdf.ValueTypeNames.Token).ConnectToSource(
+      raw.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+  diffuse = UsdShade.Shader.Define(
+      stage, '/root/_materials/SpecNormalMat/Diffuse'
+  )
+  diffuse.CreateIdAttr('mitsuba_diffuse')
+  spec = UsdShade.Shader.Define(stage, '/root/_materials/SpecNormalMat/Spec')
+  spec.CreateIdAttr('mitsuba_spectrum')
+  spec.CreateInput('filename', Sdf.ValueTypeNames.Asset).Set(
+      Sdf.AssetPath(str(spd_path))
+  )
+  diffuse.CreateInput('reflectance', Sdf.ValueTypeNames.Token).ConnectToSource(
+      spec.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+  normalmap.CreateInput(
+      'nested_bsdf', Sdf.ValueTypeNames.Token
+  ).ConnectToSource(diffuse.CreateOutput('out', Sdf.ValueTypeNames.Token))
+  mat.CreateSurfaceOutput('mitsuba').ConnectToSource(
+      normalmap.CreateOutput('surface', Sdf.ValueTypeNames.Token)
+  )
+
+  medium = UsdShade.Shader.Define(
+      stage, '/root/_materials/SpecNormalMat/Medium'
+  )
+  medium.CreateIdAttr('mitsuba_homogeneous')
+  medium.CreateInput('scale', Sdf.ValueTypeNames.Float).Set(0.25)
+  phase = UsdShade.Shader.Define(stage, '/root/_materials/SpecNormalMat/Phase')
+  phase.CreateIdAttr('mitsuba_tabphase')
+  phase.CreateInput('values', Sdf.ValueTypeNames.FloatArray).Set(
+      Vt.FloatArray([0.5, 1.0, 1.5])
+  )
+  medium.CreateInput('phase', Sdf.ValueTypeNames.Token).ConnectToSource(
+      phase.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+  mat.CreateVolumeOutput('mitsuba').ConnectToSource(
+      medium.CreateOutput('volume', Sdf.ValueTypeNames.Token)
+  )
+
+  cube = stage.GetPrimAtPath('/root/Cube/Cube')
+  UsdShade.MaterialBindingAPI.Apply(cube).Bind(mat)
+
+  settings = test_helpers.create_render_settings(
+      stage, resolution=(64, 64), spp=32
+  )
+  settings.GetPrim().CreateAttribute(
+      'mitsuba:variant', Sdf.ValueTypeNames.String
+  ).Set(variant)
+
+  img_hd, _ = test_helpers.assert_hydra_equal_to_offline(
+      stage,
+      '/root/Camera/Camera',
+      f'test_mitsuba_shader_vector_spectrum_{variant}',
+      spp=32,
+      atol=0.05,
+  )
+  # Center of cube is lit by the white light and reflects red-heavy spectrum.
+  r, g, b = img_hd[32, 32, :3]
+  assert r > 2.0 * max(g, b) and r > 0.05
+
+  # Also verify Float2Array wavelength-value pairs directly on mitsuba_spectrum.
+  spec.GetInput('filename').GetAttr().Clear()
+  spec.CreateInput('value', Sdf.ValueTypeNames.Float2Array).Set(
+      Vt.Vec2fArray(
+          [Gf.Vec2f(400.0, 0.95), Gf.Vec2f(550.0, 0.1), Gf.Vec2f(700.0, 0.05)]
+      )
+  )
+  img_blue, _ = test_helpers.assert_hydra_equal_to_offline(
+      stage,
+      '/root/Camera/Camera',
+      f'test_mitsuba_shader_spectrum_pairs_{variant}',
+      spp=32,
+      atol=0.05,
+  )
+  r_b, g_b, b_b = img_blue[32, 32, :3]
+  assert b_b > 2.0 * max(r_b, g_b) and b_b > 0.05

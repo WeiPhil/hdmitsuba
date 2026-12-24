@@ -30,6 +30,7 @@ from pxr import Gf
 from pxr import Sdf
 from pxr import Usd
 from pxr import UsdShade
+from pxr import Vt
 
 from usd_mitsuba.material import USD_TO_MI_PRINCIPLED_RENAMING
 
@@ -200,6 +201,31 @@ def _convert_mitsuba_node_to_usd(
       child_shader.CreateOutput(output_name, output_type)
       shader.CreateInput(key, output_type).ConnectToSource(
           child_shader.ConnectableAPI(), output_name
+      )
+    elif prop_type == mi.Properties.Type.Spectrum:
+      child_shader_path = material_path.AppendPath(key)
+      child_shader = UsdShade.Shader.Define(stage, child_shader_path)
+      child_shader.CreateIdAttr('mitsuba_spectrum')
+      raw_spec = node_dict.get(key)
+      if isinstance(raw_spec, dict) and 'filename' in raw_spec:
+        child_shader.CreateInput('filename', Sdf.ValueTypeNames.Asset).Set(
+            Sdf.AssetPath(str(raw_spec['filename']))
+        )
+      elif prop_val.is_uniform():
+        child_shader.CreateInput('value', Sdf.ValueTypeNames.Float).Set(
+            float(prop_val.values[0])
+        )
+      else:
+        pairs = Vt.Vec2fArray([
+            Gf.Vec2f(float(w), float(v))
+            for w, v in zip(prop_val.wavelengths, prop_val.values)
+        ])
+        child_shader.CreateInput('value', Sdf.ValueTypeNames.Float2Array).Set(
+            pairs
+        )
+      child_shader.CreateOutput('out', Sdf.ValueTypeNames.Token)
+      shader.CreateInput(key, Sdf.ValueTypeNames.Token).ConnectToSource(
+          child_shader.ConnectableAPI(), 'out'
       )
     else:
       if key == 'filename' and isinstance(prop_val, str):

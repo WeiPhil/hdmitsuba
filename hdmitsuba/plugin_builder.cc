@@ -161,65 +161,13 @@ bool TrySetSpecialChildProperty(mitsuba::Properties& props,
   }
 
   if (child.plugin_type == "spectrum") {
-    try {
-      if (auto value_it = child.params.find("value");
-          value_it != child.params.end()) {
-        const VtValue& value = value_it->second;
-        if (std::optional<double> scalar = ExtractDoubleValue(value)) {
-          props.set(child_name, mitsuba::Properties::Spectrum(*scalar),
-                    /*raise_if_exists=*/false);
-          return true;
-        }
-        if (VtValue as_pairs = VtValue::Cast<VtVec2dArray>(value);
-            !as_pairs.IsEmpty()) {
-          const VtVec2dArray& pairs = as_pairs.UncheckedGet<VtVec2dArray>();
-          std::vector<double> wavelengths;
-          std::vector<double> values;
-          wavelengths.reserve(pairs.size());
-          values.reserve(pairs.size());
-          for (const GfVec2d& pair : pairs) {
-            wavelengths.push_back(pair[0]);
-            values.push_back(pair[1]);
-          }
-          props.set(child_name,
-                    mitsuba::Properties::Spectrum(std::move(wavelengths),
-                                                  std::move(values)),
-                    /*raise_if_exists=*/false);
-          return true;
-        }
-        std::string spectrum_str = ExtractStringOrToken(value);
-        if (!spectrum_str.empty()) {
-          props.set(
-              child_name,
-              mitsuba::Properties::Spectrum(std::string_view(spectrum_str)),
-              /*raise_if_exists=*/false);
-          return true;
-        }
-      }
-      if (auto filename_it = child.params.find("filename");
-          filename_it != child.params.end()) {
-        std::string filename_str = ExtractStringOrToken(filename_it->second);
-        if (!filename_str.empty()) {
-          mitsuba::fs::path resolved_path(filename_str);
-          if (!mitsuba::fs::exists(resolved_path)) {
-            if (mitsuba::FileResolver* resolver = mitsuba::file_resolver()) {
-              resolved_path = resolver->resolve(resolved_path);
-            }
-          }
-          props.set(child_name, mitsuba::Properties::Spectrum(resolved_path),
-                    /*raise_if_exists=*/false);
-          return true;
-        }
-      }
-    } catch (const std::exception& e) {
-      TF_WARN("Invalid Mitsuba 'spectrum' entry '%.*s': %s; skipping.",
-              static_cast<int>(child_name.size()), child_name.data(), e.what());
-      return true;
-    }
-    TF_WARN(
-        "Missing or invalid 'value'/'filename' attribute for Mitsuba "
-        "'spectrum' entry '%.*s'; skipping.",
-        static_cast<int>(child_name.size()), child_name.data());
+    auto value_it = child.params.find("value");
+    auto filename_it = child.params.find("filename");
+    TrySetSpectrumProperty(
+        props, child_name,
+        value_it != child.params.end() ? &value_it->second : nullptr,
+        filename_it != child.params.end() ? &filename_it->second : nullptr,
+        /*raise_if_exists=*/false);
     return true;
   }
 
@@ -254,6 +202,67 @@ std::vector<mitsuba::ref<mitsuba::Object>> InstantiateAndExpand(
 }
 
 }  // namespace
+
+bool TrySetSpectrumProperty(mitsuba::Properties& props, std::string_view name,
+                            const VtValue* value, const VtValue* filename,
+                            bool raise_if_exists) {
+  try {
+    if (value != nullptr && !value->IsEmpty()) {
+      if (std::optional<double> scalar = ExtractDoubleValue(*value)) {
+        props.set(name, mitsuba::Properties::Spectrum(*scalar),
+                  raise_if_exists);
+        return true;
+      }
+      if (VtValue as_pairs = VtValue::Cast<VtVec2dArray>(*value);
+          !as_pairs.IsEmpty()) {
+        const VtVec2dArray& pairs = as_pairs.UncheckedGet<VtVec2dArray>();
+        std::vector<double> wavelengths;
+        std::vector<double> values;
+        wavelengths.reserve(pairs.size());
+        values.reserve(pairs.size());
+        for (const GfVec2d& pair : pairs) {
+          wavelengths.push_back(pair[0]);
+          values.push_back(pair[1]);
+        }
+        props.set(name,
+                  mitsuba::Properties::Spectrum(std::move(wavelengths),
+                                                std::move(values)),
+                  raise_if_exists);
+        return true;
+      }
+      std::string spectrum_str = ExtractStringOrToken(*value);
+      if (!spectrum_str.empty()) {
+        props.set(name,
+                  mitsuba::Properties::Spectrum(std::string_view(spectrum_str)),
+                  raise_if_exists);
+        return true;
+      }
+    }
+    if (filename != nullptr && !filename->IsEmpty()) {
+      std::string filename_str = ExtractStringOrToken(*filename);
+      if (!filename_str.empty()) {
+        mitsuba::fs::path resolved_path(filename_str);
+        if (!mitsuba::fs::exists(resolved_path)) {
+          if (mitsuba::FileResolver* resolver = mitsuba::file_resolver()) {
+            resolved_path = resolver->resolve(resolved_path);
+          }
+        }
+        props.set(name, mitsuba::Properties::Spectrum(resolved_path),
+                  raise_if_exists);
+        return true;
+      }
+    }
+  } catch (const std::exception& e) {
+    TF_WARN("Invalid Mitsuba 'spectrum' entry '%.*s': %s; skipping.",
+            static_cast<int>(name.size()), name.data(), e.what());
+    return false;
+  }
+  TF_WARN(
+      "Missing or invalid 'value'/'filename' attribute for Mitsuba "
+      "'spectrum' entry '%.*s'; skipping.",
+      static_cast<int>(name.size()), name.data());
+  return false;
+}
 
 void SetMitsubaPropertyFromValue(mitsuba::Properties& props,
                                  std::string_view name, const VtValue& value,

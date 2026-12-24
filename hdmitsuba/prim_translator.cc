@@ -77,6 +77,7 @@
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/light.h>
 #include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/pxr.h>
 #include <pxr/usd/ar/asset.h>
@@ -108,14 +109,17 @@ TF_DEFINE_PRIVATE_TOKENS(
     (diffuseColor)
     (emissiveColor)
     (fallback)
+    (filename)
     (mitsuba_bitmap)
     (mitsuba_principled)
+    (mitsuba_spectrum)
     (normal)
     (normalmap)
     (opacity)
     (opacityMode)
     (opacityThreshold)
     (st)
+    (value)
     (varname)
 );
 // clang-format on
@@ -481,7 +485,27 @@ mitsuba::ref<mitsuba::Object> ParseNodeRecursive(
 
   mitsuba::Properties props(mitsuba_plugin_name);
   for (const auto& [param_token, param_value] : node.parameters) {
-    SetMitsubaPropertyFromValue(props, param_token.GetString(), param_value);
+    const std::string& param_name = param_token.GetString();
+    if (absl::StartsWith(param_name, "colorSpace:") ||
+        absl::StartsWith(param_name, "typeName:")) {
+      continue;
+    }
+    bool as_vector = false;
+    if (auto tn_it = node.parameters.find(TfToken(SdfPath::JoinIdentifier(
+            HdMaterialNodeParameterSchemaTokens->typeName, param_token)));
+        tn_it != node.parameters.end()) {
+      const std::string tn = ExtractStringOrToken(tn_it->second);
+      as_vector = !tn.empty() && !absl::StartsWith(tn, "color");
+    }
+    if (as_vector &&
+        (param_value.IsHolding<GfVec3f>() || param_value.IsHolding<GfVec3d>() ||
+         param_value.IsHolding<GfVec3h>())) {
+      const GfVec3d vec =
+          VtValue::Cast<GfVec3d>(param_value).UncheckedGet<GfVec3d>();
+      props.set(param_name, mitsuba::Vector<double, 3>(vec[0], vec[1], vec[2]));
+    } else {
+      SetMitsubaPropertyFromValue(props, param_name, param_value);
+    }
   }
   if (mitsuba_plugin_name == "gridvolume" && props.has_property("filename") &&
       !props.has_property("grid")) {
@@ -499,6 +523,19 @@ mitsuba::ref<mitsuba::Object> ParseNodeRecursive(
               "Mitsuba's principled BSDF does not support texture connection "
               "for '%s'. Ignoring connection.\n",
               input_token.GetText());
+      continue;
+    }
+    if (auto up_it = network.nodes.find(connections[0].upstreamNode);
+        up_it != network.nodes.end() &&
+        up_it->second.nodeTypeId == _tokens->mitsuba_spectrum) {
+      const auto& params = up_it->second.parameters;
+      auto val_it = params.find(_tokens->value);
+      auto file_it = params.find(_tokens->filename);
+      TrySetSpectrumProperty(
+          props, input_token.GetString(),
+          val_it != params.end() ? &val_it->second : nullptr,
+          file_it != params.end() ? &file_it->second : nullptr,
+          /*raise_if_exists=*/false);
       continue;
     }
     mitsuba::ref<mitsuba::Object> upstream_object =

@@ -34,6 +34,7 @@ from pxr import Sdf
 from pxr import Tf
 from pxr import Usd
 from pxr import UsdShade
+from pxr import Vt
 
 from hdmitsuba import hdmitsuba_ext
 from usd_mitsuba import util
@@ -465,6 +466,43 @@ def usd_mitsuba_material_to_dict(
       raise ValueError(f'The shader {shader_id} is not a Mitsuba shader.')
 
     result: dict[str, Any] = {'type': shader_id.removeprefix(_MI_PREFIX)}
+    if result['type'] == 'spectrum':
+      raw_value = (
+          val_in.GetAttr().Get(time)
+          if (val_in := shader.GetInput('value'))
+          else None
+      )
+      if raw_value is not None:
+        try:
+          normalized = util.normalize_spectrum_value(raw_value)
+        except ValueError as e:
+          Tf.Warn(
+              f"Invalid Mitsuba 'spectrum' shader '{shader.GetPath()}': {e};"
+              ' skipping.'
+          )
+          return None
+        if isinstance(normalized, str) and not normalized.strip():
+          Tf.Warn(
+              "Missing or invalid 'value'/'filename' attribute for Mitsuba"
+              f" 'spectrum' shader '{shader.GetPath()}'; skipping."
+          )
+          return None
+        return {'type': 'spectrum', 'value': normalized}
+      raw_filename = (
+          file_in.GetAttr().Get(time)
+          if (file_in := shader.GetInput('filename'))
+          else None
+      )
+      if raw_filename is not None and isinstance(raw_filename, Sdf.AssetPath):
+        raw_filename = raw_filename.resolvedPath or raw_filename.path
+      if isinstance(raw_filename, str) and raw_filename:
+        return {'type': 'spectrum', 'filename': raw_filename}
+      Tf.Warn(
+          "Missing or invalid 'value'/'filename' attribute for Mitsuba"
+          f" 'spectrum' shader '{shader.GetPath()}'; skipping."
+      )
+      return None
+
     for usd_input in shader.GetInputs():
       name = usd_input.GetBaseName()
       conn = _find_shader_output(usd_input)
@@ -486,10 +524,13 @@ def usd_mitsuba_material_to_dict(
         value = attr.Get(time)
         if value is not None:
           type_name = attr.GetTypeName()
-          if type_name == Sdf.ValueTypeNames.Color3f:
-            result[name] = mi.scalar_rgb.ScalarColor3f(*value)
-          elif type_name == Sdf.ValueTypeNames.Float3:
-            result[name] = tuple(value)
+          if isinstance(value, (Gf.Vec3f, Gf.Vec3d, Gf.Vec3h)):
+            if str(type_name).startswith('color'):
+              result[name] = mi.scalar_rgb.ScalarColor3f(*value)
+            else:
+              result[name] = tuple(value)
+          elif isinstance(value, (Gf.Vec4f, Gf.Vec4d, Gf.Vec4h)):
+            result[name] = mi.scalar_rgb.ScalarColor3f(*value[:3])
           elif type_name == Sdf.ValueTypeNames.Matrix3d:
             result[name] = mi.scalar_rgb.ScalarAffineTransform3f(
                 mi.scalar_rgb.ScalarMatrix3f(np.array(value).T)
@@ -498,6 +539,9 @@ def usd_mitsuba_material_to_dict(
             result[name] = mi.scalar_rgb.ScalarAffineTransform4f(
                 mi.scalar_rgb.ScalarMatrix4f(np.array(value).T)
             )
+          elif isinstance(value, (Vt.FloatArray, Vt.DoubleArray)):
+            if value:
+              result[name] = ','.join(str(x) for x in value)
           elif isinstance(value, Sdf.AssetPath):
             resolved = value.resolvedPath
             result[name] = resolved if resolved else value.path

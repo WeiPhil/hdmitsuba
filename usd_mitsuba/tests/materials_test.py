@@ -17,9 +17,11 @@ import os
 import drjit as dr
 import mitsuba as mi
 import numpy as np
+from pxr import Gf
 from pxr import Sdf
 from pxr import Usd
 from pxr import UsdShade
+from pxr import Vt
 import pytest
 
 from usd_mitsuba import material
@@ -37,6 +39,17 @@ MITSUBA_EXAMPLE_BSDFS = [
     {
         'type': 'diffuse',
         'reflectance': {'type': 'srgb', 'color': (0.2, 0.5, 0.2)},
+    },
+    {
+        'type': 'diffuse',
+        'reflectance': {
+            'type': 'spectrum',
+            'value': [(400.0, 0.1), (700.0, 0.9)],
+        },
+    },
+    {
+        'type': 'diffuse',
+        'reflectance': {'type': 'spectrum', 'value': 0.4},
     },
     {
         'type': 'roughplastic',
@@ -576,3 +589,96 @@ def test_usd_preview_surface_bitmap_radiance_override_replaces_texture() -> (
   np.testing.assert_allclose(
       emitter.eval(interaction), expected.eval(interaction), rtol=1e-5
   )
+
+
+def test_mitsuba_shader_vector_float_array_and_spectrum(tmp_path) -> None:
+  spd_path = tmp_path / 'blue.spd'
+  spd_path.write_text('400 0.9\n550 0.2\n700 0.1\n')
+
+  stage = Usd.Stage.CreateInMemory()
+  normalmap = UsdShade.Shader.Define(stage, '/NormalMap')
+  normalmap.CreateIdAttr('mitsuba_normalmap')
+  raw = UsdShade.Shader.Define(stage, '/RawConst')
+  raw.CreateIdAttr('mitsuba_rawconstant')
+  raw.CreateInput('value', Sdf.ValueTypeNames.Float3).Set(
+      Gf.Vec3f(0.5, 0.5, 1.0)
+  )
+  normalmap.CreateInput('normalmap', Sdf.ValueTypeNames.Token).ConnectToSource(
+      raw.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+  nested = UsdShade.Shader.Define(stage, '/Diffuse')
+  nested.CreateIdAttr('mitsuba_diffuse')
+  spec = UsdShade.Shader.Define(stage, '/ReflectanceSpec')
+  spec.CreateIdAttr('mitsuba_spectrum')
+  spec.CreateInput('value', Sdf.ValueTypeNames.Float2Array).Set(
+      Vt.Vec2fArray([Gf.Vec2f(400.0, 0.1), Gf.Vec2f(700.0, 0.9)])
+  )
+  nested.CreateInput('reflectance', Sdf.ValueTypeNames.Token).ConnectToSource(
+      spec.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+  normalmap.CreateInput(
+      'nested_bsdf', Sdf.ValueTypeNames.Token
+  ).ConnectToSource(nested.CreateOutput('out', Sdf.ValueTypeNames.Token))
+
+  medium = UsdShade.Shader.Define(stage, '/Medium')
+  medium.CreateIdAttr('mitsuba_homogeneous')
+  phase = UsdShade.Shader.Define(stage, '/Phase')
+  phase.CreateIdAttr('mitsuba_tabphase')
+  phase.CreateInput('values', Sdf.ValueTypeNames.FloatArray).Set(
+      Vt.FloatArray([0.5, 1.0, 1.5])
+  )
+  medium.CreateInput('phase', Sdf.ValueTypeNames.Token).ConnectToSource(
+      phase.CreateOutput('out', Sdf.ValueTypeNames.Token)
+  )
+
+  str_spec_bsdf = UsdShade.Shader.Define(stage, '/StrSpecDiffuse')
+  str_spec_bsdf.CreateIdAttr('mitsuba_diffuse')
+  str_spec = UsdShade.Shader.Define(stage, '/StrSpec')
+  str_spec.CreateIdAttr('mitsuba_spectrum')
+  str_spec.CreateInput('value', Sdf.ValueTypeNames.String).Set(
+      '400:0.2, 700:0.8'
+  )
+  str_spec_bsdf.CreateInput(
+      'reflectance', Sdf.ValueTypeNames.Token
+  ).ConnectToSource(str_spec.CreateOutput('out', Sdf.ValueTypeNames.Token))
+
+  file_spec_bsdf = UsdShade.Shader.Define(stage, '/FileSpecDiffuse')
+  file_spec_bsdf.CreateIdAttr('mitsuba_diffuse')
+  file_spec = UsdShade.Shader.Define(stage, '/FileSpec')
+  file_spec.CreateIdAttr('mitsuba_spectrum')
+  file_spec.CreateInput('filename', Sdf.ValueTypeNames.Asset).Set(
+      Sdf.AssetPath(str(spd_path))
+  )
+  file_spec_bsdf.CreateInput(
+      'reflectance', Sdf.ValueTypeNames.Token
+  ).ConnectToSource(file_spec.CreateOutput('out', Sdf.ValueTypeNames.Token))
+
+  bsdf_dict = material.usd_mitsuba_material_to_dict(normalmap)
+  assert bsdf_dict['normalmap']['value'] == (0.5, 0.5, 1.0)
+  assert bsdf_dict['nested_bsdf']['reflectance']['type'] == 'spectrum'
+  np.testing.assert_allclose(
+      bsdf_dict['nested_bsdf']['reflectance']['value'],
+      [(400.0, 0.1), (700.0, 0.9)],
+      rtol=1e-6,
+  )
+  medium_dict = material.usd_mitsuba_material_to_dict(medium)
+  assert medium_dict['phase']['values'] == '0.5,1.0,1.5'
+  str_dict = material.usd_mitsuba_material_to_dict(str_spec_bsdf)
+  assert str_dict['reflectance'] == {
+      'type': 'spectrum',
+      'value': [(400.0, 0.2), (700.0, 0.8)],
+  }
+  file_dict = material.usd_mitsuba_material_to_dict(file_spec_bsdf)
+  assert file_dict['reflectance'] == {
+      'type': 'spectrum',
+      'filename': str(spd_path),
+  }
+
+  for variant in ('llvm_ad_rgb', 'llvm_ad_spectral'):
+    if variant not in mi.variants():
+      continue
+    with mi.variant_context(variant):
+      assert isinstance(mi.load_dict(bsdf_dict), mi.BSDF)
+      assert isinstance(mi.load_dict(medium_dict), mi.Medium)
+      assert isinstance(mi.load_dict(str_dict), mi.BSDF)
+      assert isinstance(mi.load_dict(file_dict), mi.BSDF)

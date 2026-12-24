@@ -73,6 +73,14 @@ void SetMitsubaPropertyFromValue(mitsuba::Properties& props,
                                  bool invert_float = false,
                                  bool raise_if_exists = true);
 
+// Sets a `mitsuba::Properties::Spectrum` property named `name` from optional
+// `value` (scalar, `VtVec2fArray`/`VtVec2dArray`, or spectrum string) or
+// `filename` (`SdfAssetPath` / string). Emits a warning and returns false if
+// missing or invalid.
+bool TrySetSpectrumProperty(mitsuba::Properties& props, std::string_view name,
+                            const VtValue* value, const VtValue* filename,
+                            bool raise_if_exists = false);
+
 // Parses all entries starting with `prefix` (e.g. `"mitsuba:integrator:"`) from
 // a `VtDictionary` into a hierarchical `PluginSpecNode`.
 PluginSpecNode ParsePluginSpec(const VtDictionary& settings,

@@ -49,6 +49,23 @@ _VECTOR_ROLE_NAMES = frozenset({
 })
 
 
+def normalize_spectrum_value(spec_val: Any) -> Any:
+  """Normalizes a USD spectrum `'value'` for `mi.load_dict` compatibility."""
+  if isinstance(spec_val, str):
+    raw = spec_val.strip()
+    if ':' in raw:
+      pairs = []
+      for item in raw.replace(',', ' ').split():
+        wavelength_str, weight_str = item.split(':', 1)
+        pairs.append((float(wavelength_str), float(weight_str)))
+      return pairs
+    if raw:
+      return float(raw)
+  if isinstance(spec_val, (Vt.Vec2fArray, Vt.Vec2dArray)):
+    return [(float(p[0]), float(p[1])) for p in spec_val]
+  return spec_val
+
+
 def _normalize_nested_dict(node: dict[str, Any]) -> None:
   """Normalizes nested dict entries for `mi.load_dict` compatibility."""
   for key, value in list(node.items()):
@@ -56,19 +73,7 @@ def _normalize_nested_dict(node: dict[str, Any]) -> None:
       if value.get('type') == 'vector' and 'value' in value:
         node[key] = tuple(value['value'])
       elif value.get('type') == 'spectrum' and 'value' in value:
-        spec_val = value['value']
-        if isinstance(spec_val, str):
-          raw = spec_val.strip()
-          if ':' in raw:
-            pairs = []
-            for item in raw.replace(',', ' ').split():
-              wavelength_str, weight_str = item.split(':', 1)
-              pairs.append((float(wavelength_str), float(weight_str)))
-            value['value'] = pairs
-          elif raw:
-            value['value'] = float(raw)
-        elif isinstance(spec_val, (Vt.Vec2fArray, Vt.Vec2dArray)):
-          value['value'] = [(float(p[0]), float(p[1])) for p in spec_val]
+        value['value'] = normalize_spectrum_value(value['value'])
       else:
         _normalize_nested_dict(value)
 
