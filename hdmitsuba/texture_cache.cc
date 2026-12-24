@@ -14,6 +14,7 @@
 
 #include "hdmitsuba/texture_cache.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -188,23 +189,59 @@ TextureKey::UvMatrix ExtractUsdTransform2d(const HdMaterialNetwork2& network,
 // `texture * key.scale + key.bias`, unless that is the identity.
 mitsuba::ref<mitsuba::Object> ApplyScaleBias(
     const TextureKey& key, mitsuba::ref<mitsuba::Object> texture,
-    std::string_view variant) {
+    std::string_view variant, bool is_spectral) {
   const TextureKey::Rgb& s = key.scale;
   const TextureKey::Rgb& b = key.bias;
   if (s == TextureKey::Rgb{1, 1, 1} && b == TextureKey::Rgb{0, 0, 0}) {
     return texture;
   }
-  // Scale and bias are expression literals, which (unlike `srgb` constants)
-  // are not clamped to `[0, 1]` in spectral variants. Per-channel values need
-  // the `rgb()` color op, which is only reached by full images.
   mitsuba::Properties props("math");
-  props.set("expr", s[0] == s[1] && s[1] == s[2] && b[0] == b[1] && b[1] == b[2]
-                        ? tfm::format("fma(in[0], %.9g, %.9g)", s[0], b[0])
-                        : tfm::format("rgb(fma(in[0].r, %.9g, %.9g), "
-                                      "fma(in[0].g, %.9g, %.9g), "
-                                      "fma(in[0].b, %.9g, %.9g))",
-                                      s[0], b[0], s[1], b[1], s[2], b[2]));
   props.set("in0", texture);
+  const bool uniform_s = (s[0] == s[1] && s[1] == s[2]);
+  const bool uniform_b = (b[0] == b[1] && b[1] == b[2]);
+  if (uniform_s && uniform_b) {
+    props.set("expr", tfm::format("fma(in[0], %.9g, %.9g)", s[0], b[0]));
+  } else if (!is_spectral) {
+    props.set("expr", tfm::format("rgb(fma(in[0].r, %.9g, %.9g), "
+                                  "fma(in[0].g, %.9g, %.9g), "
+                                  "fma(in[0].b, %.9g, %.9g))",
+                                  s[0], b[0], s[1], b[1], s[2], b[2]));
+  } else {
+    // Mitsuba's `math` texture forbids `.r/.g/.b` and `rgb()` in spectral
+    // queries. Represent each non-uniform RGB vector as a signed combination
+    // of `[0, 1]`-normalized `srgb` child textures so both spectral `eval()`
+    // and trichromatic `eval_3()` (e.g. normal maps) work identically.
+    size_t next_input = 1;
+    auto add_srgb_term = [&](const TextureKey::Rgb& c) -> std::string {
+      const float peak = std::max({c[0], c[1], c[2]});
+      if (peak <= 0.0f) return "";
+      // `srgb` clamps to `[0, 1]`, so scale HDR values into the interior of the
+      // upsampling model (brightest channel at 0.5, matching `D65Spectrum`).
+      const float gain = peak > 1.0f ? 2.0f * peak : 1.0f;
+      mitsuba::Properties color_props("srgb");
+      color_props.set("color", mitsuba::Color<float, 3>(
+                                   c[0] / gain, c[1] / gain, c[2] / gain));
+      const size_t idx = next_input++;
+      props.set("in" + std::to_string(idx),
+                CreateExpandedObject(color_props, variant,
+                                     mitsuba::ObjectType::Texture));
+      return gain == 1.0f ? tfm::format("in[%zu]", idx)
+                          : tfm::format("%.9g * in[%zu]", gain, idx);
+    };
+    auto to_expr = [&](const TextureKey::Rgb& v, bool uniform) -> std::string {
+      if (uniform) return tfm::format("%.9g", v[0]);
+      const std::string pos = add_srgb_term(
+          {std::max(v[0], 0.0f), std::max(v[1], 0.0f), std::max(v[2], 0.0f)});
+      const std::string neg =
+          add_srgb_term({std::max(-v[0], 0.0f), std::max(-v[1], 0.0f),
+                         std::max(-v[2], 0.0f)});
+      if (!pos.empty() && !neg.empty()) return pos + " - " + neg;
+      if (!pos.empty()) return pos;
+      return neg.empty() ? "0" : "-" + neg;
+    };
+    props.set("expr", tfm::format("fma(in[0], %s, %s)", to_expr(s, uniform_s),
+                                  to_expr(b, uniform_b)));
+  }
   return CreateExpandedObject(props, variant, mitsuba::ObjectType::Texture);
 }
 
@@ -316,7 +353,7 @@ CachedTexture CreateBitmapTexture(const TextureKey& key,
       ApplyScaleBias(
           key,
           CreateExpandedObject(props, variant, mitsuba::ObjectType::Texture),
-          variant),
+          variant, is_spectral),
       key.channel >= 0 ? 1 : view->channel_count() - view->has_alpha(),
       bitmap.has_alpha() || IsSingleAlphaBitmap(bitmap)};
 }

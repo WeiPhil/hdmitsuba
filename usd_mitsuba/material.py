@@ -287,17 +287,53 @@ def _apply_uv_texture_scale_bias(
         ),
         'unbounded': True,
     }
-  # Scale and bias are expression literals, which (unlike `srgb` constants) are
-  # not clamped to `[0, 1]` in spectral variants. Per-channel values need the
-  # `rgb()` color op, which is only reached by full images.
   if len(set(scale)) == 1 and len(set(bias)) == 1:
-    expr = f'fma(in[0], {scale[0]!r}, {bias[0]!r})'
-  else:
+    return {
+        'type': 'math',
+        'expr': f'fma(in[0], {scale[0]!r}, {bias[0]!r})',
+        'in0': texture,
+    }
+  if not mi.is_spectral:
     terms = ', '.join(
         f'fma(in[0].{c}, {s!r}, {b!r})' for c, s, b in zip('rgb', scale, bias)
     )
-    expr = f'rgb({terms})'
-  return {'type': 'math', 'expr': expr, 'in0': texture}
+    return {'type': 'math', 'expr': f'rgb({terms})', 'in0': texture}
+  # Mitsuba's `math` texture forbids `.r/.g/.b` and `rgb()` in spectral
+  # queries. Represent each non-uniform RGB vector as a signed combination of
+  # `[0, 1]`-normalized `srgb` child textures so both spectral `eval()` and
+  # trichromatic `eval_3()` (e.g. normal maps) work identically.
+  math_dict: dict[str, Any] = {'type': 'math', 'in0': texture}
+  next_input = 1
+
+  def _add_srgb_term(channels: list[float]) -> str:
+    nonlocal next_input
+    peak = max(channels)
+    if peak <= 0.0:
+      return ''
+    # `srgb` clamps to `[0, 1]`, so scale HDR values into the interior of the
+    # upsampling model (brightest channel at 0.5, matching `D65Spectrum`).
+    gain = 2.0 * peak if peak > 1.0 else 1.0
+    idx = next_input
+    next_input += 1
+    math_dict[f'in{idx}'] = {
+        'type': 'srgb',
+        'color': tuple(c / gain for c in channels),
+    }
+    return f'in[{idx}]' if gain == 1.0 else f'{gain!r} * in[{idx}]'
+
+  def _to_expr(values: list[float]) -> str:
+    if len(set(values)) == 1:
+      return repr(values[0])
+    pos = _add_srgb_term([max(v, 0.0) for v in values])
+    neg = _add_srgb_term([max(-v, 0.0) for v in values])
+    if pos and neg:
+      return f'{pos} - {neg}'
+    if pos:
+      return pos
+    return f'-{neg}' if neg else '0'
+
+  math_dict['expr'] = f'fma(in[0], {_to_expr(scale)}, {_to_expr(bias)})'
+  return math_dict
 
 
 def _convert_uv_texture(

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import mitsuba as mi
 import numpy as np
 from pxr import Gf
 from pxr import Plug
@@ -273,3 +274,23 @@ def test_render_hio_texture(texture_name: str) -> None:
   np.testing.assert_allclose(
       img_hd[85, 152, :3], np.array([60.0, 80.0, 220.0]) / 255.0, atol=2e-2
   )
+
+
+@pytest.mark.parametrize('variant', ['scalar_spectral', 'llvm_ad_spectral'])
+def test_uv_texture_scale_bias_spectral(variant: str) -> None:
+  if variant not in mi.variants():
+    pytest.skip(f'{variant} variant not available')
+  mi.set_variant(variant)
+  stage = Usd.Stage.Open(
+      f'{test_helpers.TEST_ASSETS_PATH}/materials/uv_texture_scale_bias.usda'
+  )
+  test_helpers.create_render_settings(stage, resolution=(100, 100), spp=32)
+  image_hd, image_usd = test_helpers.assert_hydra_equal_to_offline(
+      stage,
+      '/root/Camera/Camera',
+      f'test_uv_texture_scale_bias_{variant}',
+      spp=32,
+      atol=0.05,
+  )
+  assert np.max(image_hd[..., :3]) > 0.1
+  assert np.max(image_usd[..., :3]) > 0.1
